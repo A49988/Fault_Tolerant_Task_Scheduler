@@ -1,0 +1,89 @@
+plugins {
+    id 'java'
+    id 'application'
+    id 'com.google.protobuf' version '0.9.4'
+}
+
+group = 'isel.cd'
+version = '1.0-SNAPSHOT'
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(21)
+    }
+}
+
+repositories {
+    mavenLocal()
+    mavenCentral()
+}
+
+def grpcVersion = '1.68.1'
+def protobufVersion = '4.28.3'
+
+dependencies {
+    // gRPC & Protobuf
+    implementation "io.grpc:grpc-netty-shaded:${grpcVersion}"
+    implementation "io.grpc:grpc-protobuf:${grpcVersion}"
+    implementation "io.grpc:grpc-stub:${grpcVersion}"
+    implementation "com.google.protobuf:protobuf-java:${protobufVersion}"
+    compileOnly 'org.apache.tomcat:annotations-api:6.0.53' // Needed for @Generated in Java 9+
+
+    // RabbitMQ AMQP Client
+    implementation 'com.rabbitmq:amqp-client:5.22.0'
+
+    // JSON Serialization (for jobs.<type> and results queues)
+    implementation 'com.fasterxml.jackson.core:jackson-databind:2.18.1'
+
+    // Logging (SLF4J simple logger to silence RabbitMQ/Netty warnings cleanly)
+    implementation 'org.slf4j:slf4j-simple:2.0.16'
+
+    // Ready for Phase 3 (uncomment once spread-5.0.1.jar is placed in libs/)
+    // implementation files('libs/spread-5.0.1.jar')
+
+    implementation 'isel.cd:contracts:1.0.0'
+}
+
+protobuf {
+    protoc {
+        artifact = "com.google.protobuf:protoc:${protobufVersion}"
+    }
+    plugins {
+        grpc {
+            artifact = "io.grpc:protoc-gen-grpc-java:${grpcVersion}"
+        }
+    }
+    generateProtoTasks {
+        all()*.plugins {
+            grpc {}
+        }
+    }
+}
+
+// Default main class (can be overridden by the tasks below or IntelliJ Run Configurations)
+application {
+    mainClass = 'isel.cd.tp2.scheduler.SchedulerMain'
+}
+
+// Convenience tasks for running from the terminal
+tasks.register('runScheduler', JavaExec) {
+    group = 'application'
+    description = 'Runs the Scheduler gRPC server'
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'isel.cd.tp2.scheduler.SchedulerMain'
+}
+
+tasks.register('runWorker', JavaExec) {
+    group = 'application'
+    description = 'Runs a Worker instance'
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'isel.cd.tp2.worker.WorkerMain'
+}
+
+tasks.register('runClient', JavaExec) {
+    group = 'application'
+    description = 'Runs the interactive gRPC CLI Client'
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'isel.cd.tp2.client.ClientMain'
+    standardInput = System.in
+}

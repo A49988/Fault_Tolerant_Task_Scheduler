@@ -1,0 +1,27 @@
+# Pastas de compilação e caches do Gradle
+.gradle/
+build/
+**/build/
+
+# Ficheiros compilados e pacotes (mantendo o wrapper e bibliotecas locais)
+*.class
+*.war
+*.ear
+*.jar
+!gradle/wrapper/gradle-wrapper.jar
+!**/libs/*.jar
+
+# IDEs (IntelliJ / VS Code / Eclipse)
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+.settings/
+.project
+.classpath
+
+# Logs e ficheiros do sistema operativo
+*.log
+.DS_Store
+Thumbs.db

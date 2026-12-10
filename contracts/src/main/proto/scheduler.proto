@@ -1,0 +1,32 @@
+syntax = "proto3";
+
+option java_multiple_files = true;
+option java_package = "isel.cd.tp2.grpc";
+
+service Scheduler {
+  rpc RegisterTask (TaskDef) returns (TaskId);
+  rpc TriggerNow (TaskId) returns (ExecId);
+  rpc ListTasks (Empty) returns (stream TaskDef);
+  rpc ListExecutions (TaskId) returns (stream Execution);
+  rpc WatchExecutions (Empty) returns (stream Execution);
+}
+
+message TaskDef {
+  string id = 1;
+  string type = 2;                  // report, archive, checksum
+  int32 interval_seconds = 3;
+  string input_dir = 4;             // ex.: /data/input/sales
+}
+
+message Execution {
+  string exec_id = 1;               // taskId-scheduledTime (ex.: t7-1761566435)
+  string task_id = 2;
+  int64 scheduled_time = 3;
+  string state = 4;                 // DISPATCHED, DONE, FAILED
+  string result_path = 5;           // empty in Phase 1
+  string error = 6;                 // empty unless FAILED
+}
+
+message TaskId { string id = 1; }
+message ExecId { string id = 1; }
+message Empty {}
