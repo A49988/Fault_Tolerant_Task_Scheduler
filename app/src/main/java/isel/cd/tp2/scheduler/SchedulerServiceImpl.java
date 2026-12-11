@@ -7,62 +7,70 @@ import com.rabbitmq.client.MessageProperties;
 import io.grpc.Status;
 import io.grpc.stub.ServerCallStreamObserver;
 import io.grpc.stub.StreamObserver;
+import isel.cd.tp2.common.JobMessage;
 import isel.cd.tp2.common.RabbitTopology;
 import isel.cd.tp2.common.ResultMessage;
-import isel.cd.tp2.common.JobMessage;
 import isel.cd.tp2.grpc.*;
 
 import java.io.IOException;
 import java.time.Instant;
-import java.util.Map;
-import java.util.Set;
+import java.time.LocalTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 
 public class SchedulerServiceImpl extends SchedulerGrpc.SchedulerImplBase {
 
+    private static final DateTimeFormatter HMS = DateTimeFormatter.ofPattern("HH:mm:ss");
+
+    private final String replicaName;
     private final Channel publishChannel;
     private final Channel consumeChannel;
     private final ObjectMapper mapper = new ObjectMapper();
 
-    private final AtomicInteger taskCounter = new AtomicInteger(0);
+    private final AtomicInteger nextTaskId = new AtomicInteger(1);
     private final Map<String, TaskRecord> tasks = new ConcurrentHashMap<>();
-    private final Map<String, Execution> executions = new ConcurrentHashMap<>();
+    private final Map<String, Execution> executions = Collections.synchronizedMap(new LinkedHashMap<>());
     private final Set<StreamObserver<Execution>> watchers = ConcurrentHashMap.newKeySet();
 
-    private final ScheduledExecutorService ticker = Executors.newSingleThreadScheduledExecutor(r -> {
-        Thread t = new Thread(r, "scheduler-ticker");
+    // Single thread: ticks and TriggerNow do not run in parallel (matching SchedulerMock)
+    private final ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "scheduler-timer");
         t.setDaemon(true);
         return t;
     });
 
-    public SchedulerServiceImpl(Channel publishChannel, Channel consumeChannel) throws IOException {
+    public SchedulerServiceImpl(String replicaName, Channel publishChannel, Channel consumeChannel) throws IOException {
+        this.replicaName = replicaName;
         this.publishChannel = publishChannel;
         this.consumeChannel = consumeChannel;
 
         startResultsConsumer();
-        // Tick every 1 second to evaluate scheduled occurrences
-        ticker.scheduleAtFixedRate(this::onTick, 1, 1, TimeUnit.SECONDS);
+        timer.scheduleAtFixedRate(this::tick, 0, 1, TimeUnit.SECONDS);
     }
 
-    private void onTick() {
-        long now = Instant.now().getEpochSecond();
-
-        for (TaskRecord record : tasks.values()) {
-            synchronized (record) {
+    /** Periodic dispatch loop matching SchedulerMock.tick() and Section 2.2 */
+    private void tick() {
+        try {
+            long now = now();
+            for (TaskRecord record : tasks.values()) {
                 TaskDef def = record.getDefinition();
                 long interval = def.getIntervalSeconds();
-
-                while (record.getT0() + record.getK() * interval <= now) {
-                    long scheduledTime = record.getT0() + record.getK() * interval;
-                    dispatchJob(def, scheduledTime);
+                long st;
+                while ((st = record.getT0() + record.getK() * interval) <= now) {
+                    dispatchJob(def, st, now);
                     record.incrementK();
                 }
             }
+        } catch (Exception e) {
+            // Uncaught exceptions in ScheduledExecutorService cancel subsequent ticks
+            e.printStackTrace();
         }
     }
 
-    private String dispatchJob(TaskDef def, long scheduledTime) {
+    private String dispatchJob(TaskDef def, long scheduledTime, long now) {
         String execId = def.getId() + "-" + scheduledTime;
 
         Execution exec = Execution.newBuilder()
@@ -95,10 +103,12 @@ public class SchedulerServiceImpl extends SchedulerGrpc.SchedulerImplBase {
                         payload
                 );
             }
-            System.out.printf("[Scheduler] Dispatched %s (type=%s, scheduledTime=%d)%n",
-                    execId, def.getType(), scheduledTime);
+
+            System.out.printf("%s  publish jobs.%-8s execId=%-18s scheduled=%s  atraso=%ds  input=%s%n",
+                    fmt(now), def.getType(), execId, fmt(scheduledTime), now - scheduledTime, def.getInputDir());
+
         } catch (IOException e) {
-            System.err.printf("[Scheduler] Failed to publish %s: %s%n", execId, e.getMessage());
+            System.err.printf("%s  ERROR publishing %s: %s%n", fmt(now), execId, e.getMessage());
             Execution failedExec = exec.toBuilder()
                     .setState("FAILED")
                     .setError("Broker publish error: " + e.getMessage())
@@ -119,7 +129,6 @@ public class SchedulerServiceImpl extends SchedulerGrpc.SchedulerImplBase {
                 consumeChannel.basicAck(deliveryTag, false);
             } catch (Exception e) {
                 System.err.println("[Scheduler] Error processing result message: " + e.getMessage());
-                // Requeue on transient parsing/handling failure
                 consumeChannel.basicNack(deliveryTag, false, true);
             }
         };
@@ -134,7 +143,7 @@ public class SchedulerServiceImpl extends SchedulerGrpc.SchedulerImplBase {
             return;
         }
 
-        // Idempotency check: ignore if already finalized
+        // Idempotent handling: ignore duplicate terminal updates
         if ("DONE".equals(existing.getState()) || "FAILED".equals(existing.getState())) {
             System.out.printf("[Scheduler] Ignoring duplicate result for %s (already %s)%n",
                     result.execId(), existing.getState());
@@ -148,8 +157,8 @@ public class SchedulerServiceImpl extends SchedulerGrpc.SchedulerImplBase {
                 .build();
 
         executions.put(result.execId(), updated);
-        System.out.printf("[Scheduler] Execution %s -> %s (by %s)%n",
-                updated.getExecId(), updated.getState(), result.worker());
+        System.out.printf("%s  result  %-18s state=%-10s worker=%s%n",
+                fmt(now()), updated.getExecId(), updated.getState(), result.worker());
         notifyWatchers(updated);
     }
 
@@ -181,15 +190,22 @@ public class SchedulerServiceImpl extends SchedulerGrpc.SchedulerImplBase {
                     .asRuntimeException());
             return;
         }
+        if (request.getInputDir().isBlank()) {
+            responseObserver.onError(Status.INVALID_ARGUMENT
+                    .withDescription("input_dir must not be empty")
+                    .asRuntimeException());
+            return;
+        }
 
-        String id = "t" + taskCounter.incrementAndGet();
-        long t0 = Instant.now().getEpochSecond();
+        String id = replicaName + "-" + nextTaskId.getAndIncrement();
+        long t0 = now();
 
         TaskDef storedDef = request.toBuilder().setId(id).build();
         tasks.put(id, new TaskRecord(storedDef, t0));
 
-        System.out.printf("[Scheduler] Registered task %s (type=%s, interval=%ds, input=%s, t0=%d)%n",
-                id, storedDef.getType(), storedDef.getIntervalSeconds(), storedDef.getInputDir(), t0);
+        System.out.printf("%s  RegisterTask %s (%s, de %d em %d s, input=%s)%n",
+                fmt(t0), id, storedDef.getType(), storedDef.getIntervalSeconds(),
+                storedDef.getIntervalSeconds(), storedDef.getInputDir());
 
         responseObserver.onNext(TaskId.newBuilder().setId(id).build());
         responseObserver.onCompleted();
@@ -205,12 +221,14 @@ public class SchedulerServiceImpl extends SchedulerGrpc.SchedulerImplBase {
             return;
         }
 
-        long now = Instant.now().getEpochSecond();
-        // TriggerNow dispatches an extra occurrence without advancing k
-        String execId = dispatchJob(record.getDefinition(), now);
-
-        responseObserver.onNext(ExecId.newBuilder().setId(execId).build());
-        responseObserver.onCompleted();
+        // Submit on the timer thread so TriggerNow and tick() never run concurrently
+        timer.submit(() -> {
+            long now = now();
+            System.out.printf("%s  TriggerNow %s%n", fmt(now), record.getDefinition().getId());
+            String execId = dispatchJob(record.getDefinition(), now, now);
+            responseObserver.onNext(ExecId.newBuilder().setId(execId).build());
+            responseObserver.onCompleted();
+        });
     }
 
     @Override
@@ -224,9 +242,11 @@ public class SchedulerServiceImpl extends SchedulerGrpc.SchedulerImplBase {
     @Override
     public void listExecutions(TaskId request, StreamObserver<Execution> responseObserver) {
         String targetTaskId = request.getId();
-        for (Execution exec : executions.values()) {
-            if (targetTaskId.isEmpty() || exec.getTaskId().equals(targetTaskId)) {
-                responseObserver.onNext(exec);
+        synchronized (executions) {
+            for (Execution exec : executions.values()) {
+                if (targetTaskId.isEmpty() || exec.getTaskId().equals(targetTaskId)) {
+                    responseObserver.onNext(exec);
+                }
             }
         }
         responseObserver.onCompleted();
@@ -241,10 +261,18 @@ public class SchedulerServiceImpl extends SchedulerGrpc.SchedulerImplBase {
             });
         }
         watchers.add(responseObserver);
-        System.out.println("[Scheduler] New watcher subscribed (total=" + watchers.size() + ")");
+        System.out.println("[Scheduler] Watcher subscribed (total=" + watchers.size() + ")");
     }
 
     public void shutdown() {
-        ticker.shutdownNow();
+        timer.shutdownNow();
+    }
+
+    private static long now() {
+        return Instant.now().getEpochSecond();
+    }
+
+    private static String fmt(long epochSeconds) {
+        return LocalTime.ofInstant(Instant.ofEpochSecond(epochSeconds), ZoneId.systemDefault()).format(HMS);
     }
 }

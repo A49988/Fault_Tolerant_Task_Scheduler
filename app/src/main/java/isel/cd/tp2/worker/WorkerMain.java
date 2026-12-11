@@ -16,9 +16,15 @@ public class WorkerMain {
                 ? args[0]
                 : System.getenv().getOrDefault("WORKER_NAME", defaultName);
 
-        long simulatedSleepMs = args.length > 1
-                ? Long.parseLong(args[1])
-                : Long.parseLong(System.getenv().getOrDefault("SIMULATED_SLEEP_MS", "1000"));
+        // Duration in seconds (matches --duration N in tp2-tasks)
+        int taskDurationSec = args.length > 1
+                ? Integer.parseInt(args[1])
+                : Integer.parseInt(System.getenv().getOrDefault("TASK_DURATION", "1"));
+
+        // Optional simulated failure flag (matches --fail in tp2-tasks)
+        boolean taskFail = args.length > 2
+                ? Boolean.parseBoolean(args[2])
+                : Boolean.parseBoolean(System.getenv().getOrDefault("TASK_FAIL", "false"));
 
         String rabbitUri = System.getenv().getOrDefault("RABBITMQ_URI", "amqp://guest:guest@localhost:5672");
 
@@ -30,7 +36,7 @@ public class WorkerMain {
 
         RabbitTopology.declareAll(channel);
 
-        // Fair dispatch: receive at most 1 unacknowledged message across all subscribed queues
+        // Fair dispatch: receive at most 1 unacknowledged job across all task queues
         channel.basicQos(1);
 
         ObjectMapper mapper = new ObjectMapper();
@@ -42,22 +48,39 @@ public class WorkerMain {
             try {
                 JobMessage job = mapper.readValue(delivery.getBody(), JobMessage.class);
 
-                System.out.printf("[%s] Received job %s (type=%s, input=%s, scheduledTime=%d, redeliver=%b) -> simulating %dms work...%n",
-                        workerName, job.execId(), job.type(), job.inputDir(),
-                        job.scheduledTime(), isRedeliver, simulatedSleepMs);
+                // Normalize relative path if someone passed /data/...
+                String relativeInput = job.inputDir().startsWith("/data/")
+                        ? job.inputDir().substring("/data/".length())
+                        : job.inputDir();
+                String relativeOutput = "results/" + job.taskId() + "/" + job.scheduledTime();
 
-                // Phase 1: simulate task execution
-                if (simulatedSleepMs > 0) {
-                    Thread.sleep(simulatedSleepMs);
+                String simulatedCmd = String.format(
+                        "docker run --rm --name job-%s -v /data:/data tp2-tasks:1.0 %s --input %s --output %s%s%s",
+                        job.execId(),
+                        job.type(),
+                        relativeInput,
+                        relativeOutput,
+                        taskDurationSec > 0 ? " --duration " + taskDurationSec : "",
+                        taskFail ? " --fail" : ""
+                );
+
+                System.out.printf("[%s] Received job %s (redeliver=%b)%n", workerName, job.execId(), isRedeliver);
+                System.out.printf("[%s] [Phase 1 Mock] Would run: %s%n", workerName, simulatedCmd);
+
+                if (taskDurationSec > 0) {
+                    Thread.sleep(taskDurationSec * 1000L);
                 }
+
+                String state = taskFail ? "FAILED" : "DONE";
+                String error = taskFail ? "ERRO: falha simulada (--fail)" : "";
 
                 ResultMessage result = new ResultMessage(
                         job.execId(),
                         job.taskId(),
-                        "DONE",
+                        state,
                         workerName,
-                        "", // result_path populated starting in Phase 2
-                        ""
+                        "", // Section 3.4: result_path stays empty in Phase 1
+                        error
                 );
 
                 byte[] resultPayload = mapper.writeValueAsBytes(result);
@@ -71,26 +94,24 @@ public class WorkerMain {
                 );
 
                 channel.basicAck(deliveryTag, false);
-                System.out.printf("[%s] Completed and acked job %s%n", workerName, job.execId());
+                System.out.printf("[%s] Published %s and acked job %s%n", workerName, state, job.execId());
 
             } catch (InterruptedException ie) {
                 Thread.currentThread().interrupt();
                 System.err.printf("[%s] Interrupted during job execution.%n", workerName);
             } catch (Exception e) {
                 System.err.printf("[%s] Error processing job: %s%n", workerName, e.getMessage());
-                // Nack with requeue=true on unexpected deserialization/broker error
                 channel.basicNack(deliveryTag, false, true);
             }
         };
 
-        // Subscribe to all task type queues on the same channel
         for (String type : RabbitTopology.TASK_TYPES) {
             String queueName = RabbitTopology.queueForType(type);
             channel.basicConsume(queueName, false, deliverCallback, consumerTag -> {});
         }
 
-        System.out.printf("[%s] Ready and listening on %s (simulatedSleep=%dms)%n",
-                workerName, RabbitTopology.TASK_TYPES, simulatedSleepMs);
+        System.out.printf("[%s] Ready on queues %s (TASK_DURATION=%ds, TASK_FAIL=%b)%n",
+                workerName, RabbitTopology.TASK_TYPES, taskDurationSec, taskFail);
 
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             System.out.printf("[%s] Shutting down...%n", workerName);
@@ -100,7 +121,6 @@ public class WorkerMain {
             } catch (Exception ignored) {}
         }));
 
-        // Keep main thread alive while RabbitMQ consumer threads run
         Thread.currentThread().join();
     }
 }

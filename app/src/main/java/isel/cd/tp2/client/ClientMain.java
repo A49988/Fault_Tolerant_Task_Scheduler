@@ -53,6 +53,7 @@ public class ClientMain {
                     case "register" -> {
                         if (parts.length < 4) {
                             System.out.println("Usage: register <type> <interval_seconds> <input_dir>");
+                            System.out.println("Example: register report 10 input/sales");
                             break;
                         }
                         String type = parts[1];
@@ -69,7 +70,7 @@ public class ClientMain {
 
                     case "trigger" -> {
                         if (parts.length < 2) {
-                            System.out.println("Usage: trigger <taskId>");
+                            System.out.println("Usage: trigger <taskId> (e.g., trigger s1-1)");
                             break;
                         }
                         ExecId execId = blockingStub.triggerNow(TaskId.newBuilder()
@@ -166,8 +167,8 @@ public class ClientMain {
     private static void printHelp() {
         System.out.println("""
                 Commands:
-                  register <type> <interval_seconds> <input_dir>   Register a periodic task (report|archive|checksum)
-                  trigger <taskId>                                 Trigger an immediate out-of-cycle execution
+                  register <type> <interval_seconds> <input_dir>   e.g., register report 10 input/sales
+                  trigger <taskId>                                 e.g., trigger s1-1
                   tasks                                            List all registered tasks
                   history [taskId]                                 List execution history (all or filtered by taskId)
                   watch                                            Stream live execution state changes
