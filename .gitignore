@@ -25,3 +25,6 @@ build/
 *.log
 .DS_Store
 Thumbs.db
+
+# Outros
+TP2/*
