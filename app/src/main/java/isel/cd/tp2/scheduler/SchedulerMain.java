@@ -13,7 +13,14 @@ public class SchedulerMain {
         String replicaName = args.length > 0
                 ? args[0]
                 : System.getenv().getOrDefault("REPLICA_NAME", "s1");
-        int grpcPort = Integer.parseInt(System.getenv().getOrDefault("GRPC_PORT", "50051"));
+
+        int grpcPort = args.length > 1
+                ? Integer.parseInt(args[1])
+                : Integer.parseInt(System.getenv().getOrDefault("GRPC_PORT", "50051"));
+
+        int totalReplicas = Integer.parseInt(System.getenv().getOrDefault("TOTAL_REPLICAS", "3"));
+        String spreadHost = System.getenv().getOrDefault("SPREAD_HOST", "localhost");
+        int spreadPort = Integer.parseInt(System.getenv().getOrDefault("SPREAD_PORT", "4803"));
         String rabbitUri = System.getenv().getOrDefault("RABBITMQ_URI", "amqp://guest:guest@localhost:5672");
 
         ConnectionFactory factory = new ConnectionFactory();
@@ -25,16 +32,19 @@ public class SchedulerMain {
 
         RabbitTopology.declareAll(publishChannel);
 
-        SchedulerServiceImpl schedulerService =
-                new SchedulerServiceImpl(replicaName, publishChannel, consumeChannel);
+        SchedulerServiceImpl schedulerService = new SchedulerServiceImpl(
+                replicaName, totalReplicas, spreadHost, spreadPort, publishChannel, consumeChannel);
+
+        // Wait until initial state transfer finishes before accepting gRPC requests
+        schedulerService.awaitStateReady();
 
         Server grpcServer = ServerBuilder.forPort(grpcPort)
                 .addService(schedulerService)
                 .build()
                 .start();
 
-        System.out.printf("[Scheduler %s] Listening on gRPC port %d (RabbitMQ: %s)%n",
-                replicaName, grpcPort, rabbitUri);
+        System.out.printf("[Scheduler %s] Ready on gRPC port %d (Spread: %s:%d, RabbitMQ: %s)%n",
+                replicaName, grpcPort, spreadHost, spreadPort, rabbitUri);
 
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             System.out.printf("[Scheduler %s] Shutting down...%n", replicaName);

@@ -56,7 +56,7 @@ public class WorkerMain {
         RabbitTopology.declareAll(channel);
 
         // At most one unacknowledged job across the worker's task queues.
-        channel.basicQos(1);
+        channel.basicQos(1,true);
 
         ObjectMapper mapper = new ObjectMapper();
 

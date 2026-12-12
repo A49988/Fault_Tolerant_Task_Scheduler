@@ -39,7 +39,7 @@ dependencies {
     implementation 'org.slf4j:slf4j-simple:2.0.16'
 
     // Ready for Phase 3 (uncomment once spread-5.0.1.jar is placed in libs/)
-    // implementation files('libs/spread-5.0.1.jar')
+    implementation files('lib/spread.jar')
 
     implementation 'isel.cd:contracts:1.0.0'
 }

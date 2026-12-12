@@ -154,13 +154,14 @@ public class ClientMain {
 
     private static void printExecution(String prefix, Execution e) {
         String formattedTime = TIME_FMT.format(Instant.ofEpochSecond(e.getScheduledTime()));
-        System.out.printf("[%s] exec_id=%s | task=%s | scheduled=%s (%d) | state=%s%s%n",
+        System.out.printf("[%s] exec_id=%s | task=%s | scheduled=%s (%d) | state=%s%s%s%n",
                 prefix,
                 e.getExecId(),
                 e.getTaskId(),
                 formattedTime,
                 e.getScheduledTime(),
                 e.getState(),
+                e.getResultPath().isEmpty() ? "" : " | result=" + e.getResultPath(),
                 e.getError().isEmpty() ? "" : " | error=" + e.getError());
     }
 

@@ -8,9 +8,13 @@ public class TaskRecord {
     private long k;
 
     public TaskRecord(TaskDef definition, long t0) {
+        this(definition, t0, 1);
+    }
+
+    public TaskRecord(TaskDef definition, long t0, long k) {
         this.definition = definition;
         this.t0 = t0;
-        this.k = 1;
+        this.k = k;
     }
 
     public TaskDef getDefinition() {
