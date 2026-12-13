@@ -1,0 +1,10 @@
+{
+  "type": "report",
+  "input": "input/sales",
+  "started_at": "2026-12-13T17:21:16Z",
+  "finished_at": "2026-12-13T17:21:31Z",
+  "elapsed_seconds": 15.052,
+  "files": 3,
+  "rows": 150,
+  "products": 6
+}

@@ -218,9 +218,17 @@ public class SchedulerServiceImpl extends SchedulerGrpc.SchedulerImplBase implem
             }
             tasks.clear();
             if (snapshot.allTasks() != null) {
+                String prefix = replicaName + "-";
+                int maxSeq = 0;
                 for (SpreadEvent.TaskSnapshot ts : snapshot.allTasks()) {
                     tasks.put(ts.id(), ts.toRecord());
+                    if (ts.id().startsWith(prefix)) {
+                        try {
+                            maxSeq = Math.max(maxSeq, Integer.parseInt(ts.id().substring(prefix.length())));
+                        } catch (NumberFormatException ignored) {}
+                    }
                 }
+                nextTaskId.set(maxSeq + 1);
             }
 
             synchronized (executions) {
