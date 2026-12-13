@@ -28,3 +28,6 @@ Thumbs.db
 
 # Outros
 TP2/*
+
+!app/lib/
+!app/lib/spread.jar

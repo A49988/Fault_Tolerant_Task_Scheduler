@@ -1,0 +1,9 @@
+{
+  "type": "archive",
+  "input": "input/documents",
+  "started_at": "2026-12-13T11:40:35Z",
+  "finished_at": "2026-12-13T11:41:35Z",
+  "elapsed_seconds": 60.162,
+  "files": 11,
+  "bytes": 131163
+}
