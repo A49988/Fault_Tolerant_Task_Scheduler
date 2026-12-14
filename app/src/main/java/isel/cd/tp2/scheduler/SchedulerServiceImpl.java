@@ -45,6 +45,7 @@ public class SchedulerServiceImpl extends SchedulerGrpc.SchedulerImplBase implem
     // Leadership & quorum state
     private volatile boolean isLeader = false;
     private volatile String currentLeader = null;
+    private volatile List<String> currentMembership = List.of();
     private final Object consumerLock = new Object();
     private volatile String resultsConsumerTag = null;
 
@@ -58,7 +59,7 @@ public class SchedulerServiceImpl extends SchedulerGrpc.SchedulerImplBase implem
     // State transfer synchronization for joining replicas
     private final CountDownLatch stateReadyLatch = new CountDownLatch(1);
     private final Object stateLock = new Object();
-    private boolean stateReady = false;
+    private volatile boolean stateReady = false;
     private final List<SpreadEvent> bufferedEvents = new ArrayList<>();
 
     private final ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -184,10 +185,16 @@ public class SchedulerServiceImpl extends SchedulerGrpc.SchedulerImplBase implem
         }
     }
 
-    private void updateLeadership(List<String> sortedReplicas) {
+    private synchronized void updateLeadership(List<String> sortedReplicas) {
+        currentMembership = List.copyOf(sortedReplicas);
         boolean hasQuorum = sortedReplicas.size() >= quorumSize;
         String newLeader = hasQuorum ? sortedReplicas.get(0) : null;
-        boolean nowLeader = replicaName.equals(newLeader);
+        boolean electedHere = replicaName.equals(newLeader);
+        boolean ready;
+        synchronized (stateLock) {
+            ready = stateReady;
+        }
+        boolean nowLeader = ready && electedHere;
 
         boolean wasLeader = this.isLeader;
         this.currentLeader = newLeader;
@@ -203,6 +210,9 @@ public class SchedulerServiceImpl extends SchedulerGrpc.SchedulerImplBase implem
                     fmt(now()), replicaName, newLeader, sortedReplicas);
             inFlightDispatches.clear();
             stopResultsConsumer();
+        } else if (!ready && electedHere) {
+            System.out.printf("%s  [Scheduler %s] Elected in membership view; waiting for state transfer before activating leadership.%n",
+                    fmt(now()), replicaName);
         } else {
             System.out.printf("%s  [Scheduler %s] Role=%s (leader=%s)%n",
                     fmt(now()), replicaName, nowLeader ? "LEADER" : "FOLLOWER", newLeader);
@@ -212,6 +222,7 @@ public class SchedulerServiceImpl extends SchedulerGrpc.SchedulerImplBase implem
     // --- State Machine Application ---
 
     private void applyStateTransfer(SpreadEvent snapshot) {
+        List<SpreadEvent> bufferedTriggers = new ArrayList<>();
         synchronized (stateLock) {
             if (stateReady) {
                 return;
@@ -240,14 +251,24 @@ public class SchedulerServiceImpl extends SchedulerGrpc.SchedulerImplBase implem
                 }
             }
 
-            stateReady = true;
             System.out.printf("[Scheduler %s] Applied STATE_TRANSFER (tasks=%d, executions=%d, buffered=%d)%n",
                     replicaName, tasks.size(), executions.size(), bufferedEvents.size());
 
             for (SpreadEvent buffered : bufferedEvents) {
-                applyEvent(buffered);
+                if (buffered.type() == SpreadEvent.Type.TRIGGER) {
+                    bufferedTriggers.add(buffered);
+                } else {
+                    applyEvent(buffered);
+                }
             }
             bufferedEvents.clear();
+            stateReady = true;
+        }
+        // A joining replica may already be the deterministic leader. Activate it only
+        // after installing the snapshot and replaying state-changing events.
+        updateLeadership(currentMembership);
+        for (SpreadEvent trigger : bufferedTriggers) {
+            applyEvent(trigger);
         }
         stateReadyLatch.countDown();
     }
@@ -373,7 +394,7 @@ public class SchedulerServiceImpl extends SchedulerGrpc.SchedulerImplBase implem
 
     private void tick() {
         try {
-            if (!isLeader) {
+            if (!stateReady || !isLeader) {
                 return;
             }
 
@@ -447,6 +468,9 @@ public class SchedulerServiceImpl extends SchedulerGrpc.SchedulerImplBase implem
     // --- RabbitMQ Results Consumer (Leader Only) ---
 
     private void startResultsConsumer() {
+        if (!stateReady || !isLeader) {
+            return;
+        }
         synchronized (consumerLock) {
             if (resultsConsumerTag != null) {
                 return;
@@ -455,7 +479,7 @@ public class SchedulerServiceImpl extends SchedulerGrpc.SchedulerImplBase implem
                 DeliverCallback deliverCallback = (consumerTag, delivery) -> {
                     long deliveryTag = delivery.getEnvelope().getDeliveryTag();
                     try {
-                        if (!isLeader) {
+                        if (!stateReady || !isLeader) {
                             consumeChannel.basicNack(deliveryTag, false, true);
                             return;
                         }
